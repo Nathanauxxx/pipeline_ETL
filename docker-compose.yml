@@ -1,0 +1,95 @@
+services:
+  db:
+    image: postgres:16
+    container_name: weather_postgres
+    environment:
+      POSTGRES_DB: weather_data
+      POSTGRES_USER: root
+      POSTGRES_PASSWORD: Menswear3@.1
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U root -d weather_data"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: weather_pipeline
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - ./config/.env
+    environment:
+      host: db
+      port: "5432"
+    command: uv run main.py
+
+  airflow-init:
+    image: apache/airflow:2.10.5-python3.12
+    container_name: airflow_init
+    depends_on:
+      db:
+        condition: service_healthy
+    environment: &airflow-env
+      AIRFLOW_HOME: /opt/airflow
+      AIRFLOW_CONFIG: /opt/airflow/config/airflow.cfg
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://root:Menswear3%40.1@db:5432/weather_data"
+      AIRFLOW__WEBSERVER__WORKERS: "1"
+      AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: "300"
+      AIRFLOW__WEBSERVER__WEB_SERVER_WORKER_TIMEOUT: "300"
+      PYTHONPATH: /opt/airflow/project
+      host: db
+      port: "5432"
+      _PIP_ADDITIONAL_REQUIREMENTS: pandas requests python-dotenv sqlalchemy psycopg2-binary
+    volumes: &airflow-volumes
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+      - ./config:/opt/airflow/config
+      - ./src:/opt/airflow/project/src
+      - ./data:/opt/airflow/project/data
+    command: >
+      bash -c "airflow db migrate &&
+      airflow users create --role Admin --username admin --password admin
+      --firstname Air --lastname Flow --email admin@example.com"
+
+  airflow-webserver:
+    image: apache/airflow:2.10.5-python3.12
+    container_name: airflow_webserver
+    depends_on:
+      db:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment: *airflow-env
+    volumes: *airflow-volumes
+    ports:
+      - "8080:8080"
+    command: bash -c "rm -f /opt/airflow/airflow-webserver.pid && airflow webserver"
+    restart: unless-stopped
+
+  airflow-scheduler:
+    image: apache/airflow:2.10.5-python3.12
+    container_name: airflow_scheduler
+    depends_on:
+      db:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    environment: *airflow-env
+    volumes: *airflow-volumes
+    command: scheduler
+    restart: unless-stopped
+
+volumes:
+  pgdata:
